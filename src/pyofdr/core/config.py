@@ -1,5 +1,6 @@
 from __future__ import annotations
 import math
+from numbers import Integral
 from pathlib import Path
 from typing import Any
 import yaml
@@ -44,6 +45,56 @@ def compute_instrument_derived(cfg: dict | InstrumentConfig) -> dict:
         "f_nyquist": adc.sample_rate / 2.0,
         "linewidth": source.linewidth,
     }
+
+
+def prepare_reference_config(cfg: dict | InstrumentConfig, *, max_strain, p_e=.22,
+                             half_width=24, padding_samples=None, seed=None, output_path=None):
+    """Copy linear instrument settings for a wider, independent reference scan.
+
+    Preserve chirp rate, ADC clock and receiver. The added samples cover the
+    strain search and interpolation kernel; by default at least half the
+    measurement count is added at each edge to support the Hilbert quadrature.
+    The default reference seed is measurement seed + 1. output.path defaults
+    to None so the measurement output is not reused. The caller supplies the
+    same unperturbed fiber, whose declared band must cover this wider probe
+    and its pretrigger. Geometry and perturbations are not part of this config.
+    """
+    if isinstance(cfg, RootConfig):
+        raise ValueError("pass instrument-only settings, using cfg.instrument() for a legacy config")
+    config = InstrumentConfig(**(cfg.model_dump() if isinstance(cfg, InstrumentConfig) else cfg))
+    if not math.isfinite(max_strain) or max_strain <= 0:
+        raise ValueError("max_strain must be finite and positive")
+    if not math.isfinite(p_e) or not 0 <= p_e < 1:
+        raise ValueError("p_e must be finite and in [0, 1)")
+    if isinstance(half_width, bool) or not isinstance(half_width, Integral) or half_width < 8:
+        raise ValueError("half_width must be an integer >= 8")
+    source = config.source
+    if (source.sweep_nonlinearity_a2 != 0 or source.sweep_nonlinearity_a3 != 0
+            or source.sweep_ripple_amplitude != 0 or source.flicker_noise_Hz != 0
+            or source.random_walk_noise_Hz != 0 or source.linewidth != 0):
+        raise ValueError("reference preparation requires a linear frequency ramp")
+    if source.power_envelope_edge_dB != 0:
+        raise ValueError("a wider reference requires a flat source power envelope")
+    derived = compute_instrument_derived(config)
+    highest = C/source.center_wavelength+derived["delta_nu"]/2
+    excursion = (1-p_e)*max_strain*highest/derived["frequency_step_hz"]
+    required = half_width+math.ceil(excursion)+1
+    if padding_samples is None:
+        padding_samples = max(required, math.ceil(derived["n_t"]/2))
+    if (isinstance(padding_samples, bool) or not isinstance(padding_samples, Integral)
+            or padding_samples < required):
+        raise ValueError(f"padding_samples must be an integer >= {required}")
+    values = config.model_dump()
+    padding_samples = int(padding_samples)
+    duration = source.sweep_duration+2*padding_samples/config.adc.sample_rate
+    values["source"]["sweep_duration"] = duration
+    values["source"]["sweep_range"] = source.sweep_range*(duration/source.sweep_duration)
+    values["simulation"]["seed"] = config.simulation.seed+1 if seed is None else seed
+    values["output"]["path"] = None if output_path is None else str(output_path)
+    if output_path is not None and config.output.path is not None:
+        if Path(output_path).resolve() == Path(config.output.path).resolve():
+            raise ValueError("reference and measurement need different output paths")
+    return InstrumentConfig(**values)
 
 
 def compute_derived(cfg: dict) -> dict:

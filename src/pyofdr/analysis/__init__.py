@@ -1,1 +1,3 @@
-"""Analytical tools that derive system figures of merit from the config."""
+"""Analysis of recorded sweeps and instrument settings."""
+
+from .spectral_matching import average_acquisitions, estimate_strain

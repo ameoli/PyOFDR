@@ -72,6 +72,24 @@ def fft_reflectogram(beat, dz, window=None, n_pad=None):
     return H[:n_half], z
 
 
+def optical_reflectogram_components(reflection, dz, window=None, n_pad=None):
+    """Split the real-channel FFT using a known complex optical return.
+
+    For an increasing linear frequency sweep with exp(-i*phase), positive
+    range comes from FFT(conj(reflection))/2. FFT(reflection)/2 is the folded
+    mirror contribution. Both keep finite-band and window effects. Their sum
+    equals fft_reflectogram(reflection.real); amplitudes use the same FFT units.
+    Returns positive, mirror, z. This simulator diagnostic needs complex input
+    and does not separate direct and multipath optical scattering.
+    """
+    reflection = np.asarray(reflection, dtype=np.complex128)
+    if reflection.ndim != 1:
+        raise ValueError("reflection must be a 1-D array")
+    real, z = fft_reflectogram(reflection.real, dz, window=window, n_pad=n_pad)
+    imag, _ = fft_reflectogram(reflection.imag, dz, window=window, n_pad=n_pad)
+    return .5*(real-1j*imag), .5*(real+1j*imag), z
+
+
 def reflectogram_from_acq(acq, core=0, **kwargs):
     """FFT raw ADC samples using their nominal linear-sweep spatial scale."""
     beat = acq.digital_main[core].astype(np.float64)
